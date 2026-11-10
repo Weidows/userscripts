@@ -2,7 +2,7 @@
 // @name         卷轴滚动
 // @name:zh-CN   卷轴滚动
 // @namespace    https://github.com/Weidows/userscripts
-// @version      1.5.0
+// @version      1.5.1
 // @description  让网页像卷轴一样平滑展开：接管滚轮 / 键盘 / 锚点，用临界阻尼动画匀速「展卷」；右侧 VSCode 风格缩略图（可点击拖动跳转、双击右键暂隐 20s），出纸阴影 / 卷芯进度可分别开关；看视频时空格自动让给播放器（暂停 / 播放），所有子功能都能在脚本管理器配置面板里调。
 // @author       Weidows
 // @license      MIT
@@ -113,7 +113,7 @@ site:
   if (window.__scrollUnrollLoaded) return;
   window.__scrollUnrollLoaded = true;
 
-  const VERSION = '1.5.0';
+  const VERSION = '1.5.1';
   const HOST_ID = 'scroll-unroll-layer';
   const PANEL_ID = 'scroll-unroll-panel';
   const PFX = 'su:'; // localStorage 镜像前缀（GM 存储不可用时兜底）
@@ -304,10 +304,35 @@ site:
   // 不触发同步布局的版本：同一 root 上复用缓存。
   // DOM 变了只「标脏」（零成本），真到要用的时候才按 MAX_REFRESH_MS 限频重算 ——
   // 这样 feed 类页面持续变动时，最多 4 次/秒强制布局，而不是 60 次/秒。
+  //
+  // 但「4 次/秒强制布局」还不够：GitHub 仓库页那种页面，一次强制布局能到 100ms+（实测
+  // 单次 onWheel 里 maxOf 尖峰 119~121ms），因为它会把整页待处理的样式一起结算。
+  // 所以热路径（滚轮 / 帧循环）**只读缓存，永不主动重算**；过期了就走后台补：
+  // 下一帧的空闲时间（rAF 里读，此时布局本来就该算）读一次真值填进缓存。
+  let maxSync = 0; // 最近一次后台校准的 requestAnimationFrame 句柄
+
   function maxCached(el) {
     if (dim.max < 0 || dim.root !== el) return refreshMax(el);
-    if (dim.stale && performance.now() - dim.at > MAX_REFRESH_MS) return refreshMax(el);
+    if (dim.stale && performance.now() - dim.at > MAX_REFRESH_MS) scheduleMaxRefresh(el);
     return dim.max;
+  }
+
+  // 后台校准：等到下一次「布局已结算」的时机再读 scrollHeight，
+  // 这样读到的值不需要额外强制一次同步布局。
+  // 滚动动画进行中一律不校准 —— 此时 DOM 通常是脏的（懒加载、实时更新），
+  // 读 scrollHeight 就是一次完整强制布局（实测 28ms，直接把这一帧拖长）。
+  // 高度变化在滚动中并不需要立刻知道：target 已被 clamp 住，滚到底时 onWheel
+  // 的边界刷新会兜住；剩下的等滚完再补。
+  function scheduleMaxRefresh(el) {
+    if (maxSync) return;
+    if (st.raf) return; // 滚动中：跳过，滚完由 onScroll 收尾路径再触发
+    maxSync = requestAnimationFrame(() => {
+      maxSync = 0;
+      if (!el || !el.isConnected) return;
+      if (dim.root !== el) return;
+      if (st.raf) return; // 这一帧刚开始滚动，别插队
+      refreshMax(el);
+    });
   }
 
   // 标脏（便宜，不读布局）：resize / DOM 变动 / 站点改了布局后调用
@@ -362,7 +387,7 @@ site:
   // 找「整屏滚动的那个容器」，找不到就用窗口
   function pickRoot(from) {
     const se = winRoot();
-    if (maxOf(se) > 4) return se;
+    if (maxCached(se) > 4) return se;
     const chain = asChain(from);
     for (let i = 0; i < chain.length; i++) {
       const el = chain[i];
@@ -409,8 +434,13 @@ site:
     let out = st.target + (change + temp) * expo;
 
     const max = maxCached(el); // 每帧热路径，别读 scrollHeight（强制布局）
-    st.target = clamp(st.target, 0, max);
-    if (out > max) out = max;
+    // 缓存被标脏（DOM 刚变动过，页面可能已变高/变矮）时不能拿它夹 target：
+    // 偏小的旧值会把 target 直接砍掉，动画提前停在半路（滚不到底）。
+    // 不可信时只保证不越过 0，让浏览器自己夹真实边界；等后台校准拿到真值再夹一次。
+    if (!dim.stale) {
+      st.target = clamp(st.target, 0, max);
+      if (out > max) out = max;
+    }
     if (out < 0) out = 0;
 
     st.cur = out;
@@ -423,6 +453,10 @@ site:
       st.raf = 0;
       st.last = 0;
       writeY(el, st.target);
+      // 滚动收尾：这时候 DOM 已经静下来，补一次高度校准（滚动中一直是跳过的），
+      // 顺带把缩略图重绘排上 —— 它之前也因为「滚动中让位」被推迟了。
+      if (dim.stale && performance.now() - dim.at > MAX_REFRESH_MS) scheduleMaxRefresh(el);
+      if (cfg.ui.minimap && mm.timer === 0) scheduleMinimap(400);
       return;
     }
     st.raf = requestAnimationFrame(frame);
@@ -450,7 +484,11 @@ site:
       st.cur = st.target = st.selfY;
       st.v = 0;
     }
-    st.target = clamp(y, 0, maxOf(el));
+    // 明确的目标（按键翻页 / 锚点 / 缩略图跳转）需要准确的文档高度，否则会被过期缓存
+    // 夹在半路。这类调用是用户手势级的（不像滚轮那样每帧），限频真读一次可以接受。
+    let cap = maxCached(el);
+    if (dim.stale && performance.now() - dim.at > MAX_REFRESH_MS) cap = refreshMax(el);
+    st.target = clamp(y, 0, cap);
     if (instant) {
       stopTween();
       st.cur = st.selfY = st.target;
@@ -492,7 +530,7 @@ site:
 
     const chain = chainOf(e); // 跨 Shadow 边界：组件内部的自定义滚动容器也认得出来
     const root = pickRoot(chain);
-    const max = maxOf(root);
+    const max = maxCached(root); // 热路径：滚轮每来一次都读 scrollHeight 会强制布局
     if (max <= 1) return;
     if (nestedScroller(chain, root)) return; // 正文内小滚动框：保留原生手感
 
@@ -509,10 +547,12 @@ site:
     }
     st.target = clamp(st.target + dy, 0, max);
     // 卡在两端还继续滚 → 页面可能在无限加载（feed 类），缓存的高度已过期，
-    // 立刻重算一次，否则会「滚到底就滚不动了」
+    // 立刻重算一次，否则会「滚到底就滚不动了」。
+    // 但要节流：用户滚到底继续滚滚轮时，每次事件都强制布局 = 每秒几十次同步布局，
+    // 这本身就是卡顿源。250ms 一次足够跟上加载速度（一次加载通常插入一大块）。
     if (st.target === max || st.target === 0) {
-      if (dy > 0 && st.target === max) refreshMax(root);
-      else if (dy < 0 && st.target === 0) refreshMax(root);
+      const atEdge = dy > 0 ? st.target === max : st.target === 0;
+      if (atEdge && performance.now() - dim.at > MAX_REFRESH_MS) refreshMax(root);
     }
     kick();
     decorKick();
@@ -1121,8 +1161,11 @@ site:
     mm.timer = setTimeout(() => {
       mm.timer = 0;
       mm.lastRender = performance.now();
+      // renderMinimap 现在是分片的 async 任务，自己吞掉异常；
+      // 这里再兜一层，防止某个 await 之前就抛出来变成未捕获拒绝
       try {
-        renderMinimap();
+        const p = renderMinimap();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
       } catch (e) {
         /* 渲染失败不影响滚动主功能 */
       }
@@ -1158,12 +1201,52 @@ site:
   }
   const mmVpLast = { top: '', height: '' };
 
-  function renderMinimap() {
+  // ---- 缩略图重绘：分片执行 + 滚动时让位 --------------------------------------
+  // 重绘是整页级的重活：遍历整棵 DOM、逐元素 getBoundingClientRect + getComputedStyle、
+  // 再对每个文本节点做 Range.getClientRects。实测在 GitHub 仓库页上单次 100~330ms
+  // （CPU 6x 降速），以前整段同步跑在 setTimeout 里 —— 滚动中每隔一秒多就吞掉一次主线程，
+  // 这就是「滚着滚着阶段性卡一下」的直接来源（对照：关掉脚本 LoAF 0 次，开着 16s 内 17 次）。
+  // 现在：① 每片最多 MM_SLICE_MS，片间让出主线程，不产生长任务；② 滚动动画进行中不启动
+  // 新重绘，滚完再画；③ 被更新的任务顶掉时立刻收手，不和新任务抢 canvas。
+  const MM_SLICE_MS = 6;
+  const mmJob = { id: 0 };
+
+  // 让出主线程。优先 scheduler.yield（同帧内接着跑，不白等一帧）；
+  // 退路用 MessageChannel 宏任务 —— 千万别用 rAF，每片等一帧会把 300ms 的活拖成一秒。
+  function yieldToMain() {
+    if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {
+      return scheduler.yield();
+    }
+    return new Promise((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        resolve();
+      };
+      ch.port2.postMessage(0);
+    });
+  }
+
+  async function renderMinimap() {
     if (!dom.mm || !mm.ctx) return;
     if (!mmUsable()) {
       dom.mm.style.display = 'none';
       return;
     }
+    if (st.raf) {
+      // 滚动动画还在跑：让位。用户最需要流畅的就是这一刻，缩略图晚 400ms 画完毫无影响。
+      scheduleMinimap(400);
+      return;
+    }
+    const id = ++mmJob.id;
+    try {
+      await renderMinimapPass(id);
+    } catch (e) {
+      /* 渲染失败不影响滚动主功能 */
+    }
+  }
+
+  async function renderMinimapPass(id) {
     const root = curRoot();
     const walkRoot = isWinScroll(root) ? document.body : root;
     if (!walkRoot) return;
@@ -1202,15 +1285,25 @@ site:
     const rootRect = isWinScroll(root) ? { left: 0, top: 0 } : root.getBoundingClientRect();
     const originY = isWinScroll(root) ? window.pageYOffset : root.scrollTop - rootRect.top;
     const originX = -rootRect.left;
-    const t0 = performance.now();
     let painted = 0;
+    // 累计「真干活」的时间（不含让出主线程的等待），用它来守预算：
+    // 原来直接用 performance.now()-t0，一旦分片让出，等待时间会把预算提前吃光。
+    let work = 0;
 
     // 1) 先铺底：背景色块 / 图片 / 分割线
     const SHOW_ELEMENT = 1;
     const ew = document.createTreeWalker(walkRoot, SHOW_ELEMENT, null);
     let e = ew.nextNode();
     let n = 0;
-    while (e && n < 3500 && performance.now() - t0 < 180) {
+    let sliceAt = performance.now();
+    while (e && n < 3500 && work < 220) {
+      if (id !== mmJob.id) return; // 有更新的重绘任务排上了，立刻收手
+      if (performance.now() - sliceAt > MM_SLICE_MS) {
+        work += performance.now() - sliceAt;
+        await yieldToMain();
+        if (id !== mmJob.id) return;
+        sliceAt = performance.now();
+      }
       n++;
       const cur = e;
       e = ew.nextNode();
@@ -1249,6 +1342,7 @@ site:
       }
       painted++;
     }
+    work += performance.now() - sliceAt;
 
     // 2) 文字行：range.getClientRects() 拿到真实行盒，才有「VSCode 缩略图」的味道
     const SHOW_TEXT = 4;
@@ -1268,7 +1362,15 @@ site:
     let t = tw.nextNode();
     let m = 0;
     let rects = 0;
-    while (t && m < 4000 && rects < 24000 && performance.now() - t0 < 320) {
+    sliceAt = performance.now();
+    while (t && m < 4000 && rects < 24000 && work < 400) {
+      if (id !== mmJob.id) return; // 同上：被新任务顶掉就收手
+      if (performance.now() - sliceAt > MM_SLICE_MS) {
+        work += performance.now() - sliceAt;
+        await yieldToMain();
+        if (id !== mmJob.id) return;
+        sliceAt = performance.now();
+      }
       m++;
       const node = t;
       t = tw.nextNode();
@@ -1296,6 +1398,7 @@ site:
         painted++;
       }
     }
+    if (id !== mmJob.id) return;
     ctx.globalAlpha = 1;
     mm.painted = painted;
     updateMinimapVp(readY(root));
