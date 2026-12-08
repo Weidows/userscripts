@@ -19,6 +19,7 @@
 | **OtakuFans 签到** | 后台定时 + 页面授权 | 领 7 天登录奖励 | 每天 | <a href="https://raw.githubusercontent.com/Weidows/userscripts/master/scripts/otakufans-rewards-auth.user.js" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/%E6%8E%88%E6%9D%83_v1.0.0-install-9cf.svg" alt="授权 v1.0.0 install"></a> <a href="https://raw.githubusercontent.com/Weidows/userscripts/master/scripts/otakufans-rewards-checkin.user.js" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/%E7%AD%BE%E5%88%B0_v1.0.0-install-9cf.svg" alt="签到 v1.0.0 install"></a> |
 | **Bangumi 番源** | 页面脚本 | 番剧页展示在线观看源 + BT 磁链 | 打开 bgm.tv | <a href="https://raw.githubusercontent.com/Weidows/userscripts/master/scripts/bgm-anime-source-helper.user.js" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/v1.0.1-install-9cf.svg" alt="v1.0.1 install"></a> <a href="https://greasyfork.org/zh-CN/scripts/599220" target="_blank" rel="noopener"><img src="https://img.shields.io/greasyfork/v/599220?label=GF" alt="Greasy Fork"></a> |
 | **卷轴滚动** | 页面脚本 | 滚轮 / 键盘 / 锚点改走临界阻尼动画平滑「展卷」+ VSCode 风格缩略图 | 任意网页 | <a href="https://raw.githubusercontent.com/Weidows/userscripts/master/scripts/scroll-unroll.user.js" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/v1.5.1-install-9cf.svg" alt="v1.5.1 install"></a> <a href="https://greasyfork.org/zh-CN/scripts/601009" target="_blank" rel="noopener"><img src="https://img.shields.io/greasyfork/v/601009?label=GF" alt="Greasy Fork"></a> |
+| **X 时间线增强** | 页面脚本 | 时间线加宽 30% + 多图九宫格 + 一键存原图 | 打开 x.com | <a href="https://raw.githubusercontent.com/Weidows/userscripts/master/scripts/x-timeline-enhancer.user.js" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/v1.0.0-install-9cf.svg" alt="v1.0.0 install"></a> |
 
 ## 通用：自定义执行时间
 
@@ -76,6 +77,13 @@
 - 性能：热路径（每帧 / 每个滚动事件）**不读 `scrollHeight` / `clientHeight` / `getBoundingClientRect`** —— 读这些会强制同步布局。文档高度走缓存（DOM 变动只标脏，滚动中完全不重算，停下或下一帧空闲时才校准一次真值），缩略图尺度参数与每帧样式写入都做了去重。缩略图重绘是整页级的重活（遍历 DOM + 逐元素 `getBoundingClientRect`/`getComputedStyle` + 逐文本节点 `Range.getClientRects`），改成分片执行（每片 ≤ 6ms 后让出主线程）+ 滚动动画期间不启动，所以滚动时不再被它整段吞掉主线程。实测（仿 feed 压测页 + CPU 4× 降速，滚动 16s）：LoAF 长帧从 17 次 / 阻塞 261ms 降到 5 次 / **阻塞 0ms**，滚动过程中掉帧（>32ms）18 次 → 1 次
 - 自测：双击 `test/scroll-demo.html`（脚本以普通 `<script>` 加载，不需要扩展；左下角面板有实时读数与缩略图开关）。键盘守卫/Shadow DOM 回归用 `test/input-guard.html`，同一个文件加 `?mode=native` 就是「不载脚本」的原生对照组，两边跑同一批按键对比；视频空格用 `test/video-space.html`（canvas `captureStream` 造假视频流，覆盖大播放器 / 小预览 / 装饰背景 / 原生控件焦点 / 站点自己也绑空格 / Shadow DOM / 输入框 / 无视频 八类，`window.__all()` 读各视频状态），自动回归跑 `node test/run-video-space.mjs`（起独立 profile 的 headless Edge，用 CDP 发真实按键）；滚动抖动压测用 `test/heavy-feed.html`（仿 feed：DOM 持续变动 + 懒加载插入 + 粘性顶栏），自动回归跑 `node test/run-perf.mjs`（headless Edge + CDP 真实滚轮，量 LoAF 阻塞时长与滚动中掉帧数，脚本开/关两组对照，阻塞时长不达标即退出码非 0）
 
+### X 时间线增强 · `x-timeline-enhancer`
+
+- 加宽：主列 600px → 780px（+30%），文章外层那条 `max-width:600px` 容器一起抬；窗口太窄时自动按 `innerWidth - 480px` 收（不会挤没右栏）；仅 `x.com` / `twitter.com` 生效
+- 九宫格：把 X 的多图横滑列表（`data-testid="ScrollSnap-List"` + `scroll-snap-type: x mandatory`）换成 CSS `grid` —— 2 张 2 列、3 张 3 列、4 张 2×2、≥5 张最多 3 列，每格正方形 + `object-fit: cover`；左右翻页箭头和「第 n 张」页码一起隐藏，图片浮层（`role="dialog"`）里保留原生横滑，点图仍进 X 自己的查看器
+- 存图：每张图悬停右下角出 `⬇`（存这一张），多图推文右上角常驻 `⬇ 全部 n`（依次下整条推文）；取 `pbs.twimg.com` 的 `name=orig` 原图，文件名 `用户名_推文id_序号.jpg`；`orig` 缺失时退到 `4096x4096`，仍失败就新标签打开原图手动另存
+- 实现：只往 X 自己的节点上加 `data-xtw-*` 属性和一张 `!important` 样式表，不重建 DOM；X 重渲染会冲掉这些属性，`MutationObserver` 限频 120ms 补回。连续下载按 320ms 间隔 —— 浏览器第一次会弹「允许多文件下载」，点允许即可
+
 ## 验证
 
 | 脚本 | 怎么看 |
@@ -85,6 +93,7 @@
 | Bangumi | 登录 bgm.tv 开 `https://bgm.tv/subject/400602`：应有「哔哩哔哩」按钮 + B站分集直达，BT 每条带 `磁链`；`F12` 过滤 `[bgmh]` |
 | 卷轴滚动 | 双击 `test/scroll-demo.html`：滚轮应「一次滑到位」；右侧出现缩略图（有内容纹理，可点击 / 拖动跳转）；`Alt+M` 开关缩略图、`Alt+O` 开设置面板、`Alt+S` 开关平滑；左下角面板实时显示 `y / target / speed / 缩略图笔画数`；`F12` 里 `window.__scrollUnroll.state()`、`.minimap()`、`.media()` 查内部状态 |
 | 卷轴滚动 · 视频空格 | `node test/run-video-space.mjs`（20 项断言，退出码非 0 即失败）；手动看则双击 `test/video-space.html`：第 1 段大播放器按空格应暂停（页面不滚）、再按恢复；第 2/3 段（小预览 / 静音循环装饰）空格照常翻页；第 4 段点一下播放器（焦点进 `<video>`）后空格切换播放；第 5 段影子树里的视频同样暂停；第 6 段站点自己也绑了空格时净结果只切一次（不能两次抵消）；第 7 段输入框里空格只打字不滚动；第 8 段无视频区域空格照常翻页 |
+| X 时间线增强 | 打开 `https://x.com/home`：主列应明显变宽（600 → 780）；多图推文铺成方格（4 张 = 2×2，2 张 = 并排两个正方形），不再能横滑；图片右下角悬停出 `⬇`、多图推文右上角有 `⬇ 全部 n`，点后浏览器下载 `用户名_推文id_序号.jpg`（原图）；`F12` 里 `window.__xtw.state()` 看 `baseColW` 与 `grid` 数量 |
 
 ## 说明
 
