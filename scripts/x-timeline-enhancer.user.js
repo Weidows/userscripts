@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         X 时间线增强
 // @namespace    https://github.com/Weidows
-// @version      1.0.1
-// @description  时间线加宽 30%；多图推文按九宫格铺开（不再横向滑动切换）；每张图一键下载原图
+// @version      1.1.0
+// @description  时间线加宽 30%；多图推文按每张图自己的比例铺开（不再横滑、不再裁成正方形）；每张图一键下载原图
 // @author       Weidows
 // @homepageURL  https://github.com/Weidows/userscripts
 // @supportURL   https://github.com/Weidows/userscripts/issues
@@ -18,10 +18,11 @@
   window.__xtwDone = true;
 
   /* ================= 配置 ================= */
-  const WIDEN = 1.3;      // 时间线主列放大倍数
-  const MAX_COLS = 3;     // 九宫格最多几列
-  const IMG_NAME = 'orig'; // 下载用的图源尺寸：orig = 原图
-  const GAP = 2;          // 格子间距 px
+  const WIDEN = 1.3;        // 时间线主列放大倍数
+  const IMG_NAME = 'orig';  // 下载用的图源尺寸：orig = 原图
+  const GAP = 2;            // 格子间距 px
+  const TARGET_H = 320;     // 每行理想高度 px —— 决定一行放几张
+  const MAX_K = 4;          // 一行最多几张
 
   /* ================= 样式 ================= */
   const STYLE_ID = 'xtw-style';
@@ -35,20 +36,20 @@
     '[data-xtw-nav]{position:static!important;height:auto!important;width:100%!important;margin:0!important}',
     '[data-xtw-up]{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important}',
 
-    /* 3) 九宫格本体：把 snap 横滑列表换成 grid */
-    '[data-xtw-grid]{display:grid!important;grid-template-columns:repeat(var(--xtw-cols,2),minmax(0,1fr))!important;' +
+    /* 3) 多图本体：把 snap 横滑列表换成「按行铺满」的 flex —— 每格宽度由 JS 算好写进 flex-basis */
+    '[data-xtw-grid]{display:flex!important;flex-wrap:wrap!important;align-items:flex-start!important;align-content:flex-start!important;' +
       'gap:' + GAP + 'px!important;margin:0!important;padding:0!important;width:100%!important;height:auto!important;' +
       'overflow:visible!important;scroll-snap-type:none!important;scroll-padding:0!important}',
 
-    /* 4) 每格正方形，裁切填满 */
+    /* 4) 每格按自己的宽高比走，不再裁成正方形 */
     '[data-xtw-grid]>*{width:auto!important;height:auto!important;min-width:0!important;min-height:0!important;' +
-      'aspect-ratio:1/1!important;overflow:hidden!important;border-radius:8px!important;' +
+      'flex:0 0 auto!important;aspect-ratio:var(--xtw-ar,1)!important;overflow:hidden!important;border-radius:8px!important;' +
       'scroll-snap-align:none!important;position:relative!important}',
 
-    /* 5) 格子内部那条固定 px 的链子全部改成铺满 */
+    /* 5) 格子内部那条固定 px 的链子全部改成铺满；图片 contain，绝不裁切 */
     '[data-xtw-fill]{width:100%!important;height:100%!important;aspect-ratio:auto!important;min-width:0!important;min-height:0!important}',
     '[data-xtw-grid] [data-testid="tweetPhoto"]>img,[data-xtw-grid] [data-testid="tweetPhoto"]>div{' +
-      'width:100%!important;height:100%!important;object-fit:cover!important}',
+      'width:100%!important;height:100%!important;object-fit:contain!important}',
 
     /* 6) 横滑左右箭头 / 页码在九宫格里没意义 */
     '[data-xtw-nav] [data-testid="ScrollSnap-prevButtonWrapper"],' +
@@ -107,12 +108,88 @@
     return target;
   }
 
-  /* ================= 2. 九宫格 ================= */
-  function colsFor(n) {
-    if (n <= 2) return Math.max(n, 1);
-    if (n === 3) return 3;
-    if (n === 4) return 2;   // 4 张走 2×2 正方形
-    return Math.min(n, MAX_COLS);
+  /* ================= 2. 多图布局：按行铺满，每张按自己的宽高比 ================= */
+  const GAP_SAFE = 0.4;   // 每格额外让出的 px，防浮点误差把行挤断
+
+  /** 一张图的宽高比：优先用图片真实尺寸；还没加载就先借用 X 给的 aspect-ratio */
+  function arOf(slide) {
+    const img = slide.querySelector('[data-testid="tweetPhoto"] img');
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) return img.naturalWidth / img.naturalHeight;
+    const inner = slide.firstElementChild;
+    if (inner) {
+      const m = /^([\d.]+)\s*\/\s*([\d.]+)$/.exec(getComputedStyle(inner).aspectRatio || '');
+      if (m) {
+        const r = parseFloat(m[1]) / parseFloat(m[2]);
+        if (r > 0.15 && r < 8) return r;
+      }
+    }
+    return 1;
+  }
+
+  /** 把 n 张图切成若干行：每行铺满后高度尽量贴近 TARGET_H，竖图一行最多 2 张 */
+  function planRows(ars, W) {
+    const n = ars.length;
+    const costOf = function (i, j) {
+      let sum = 0;
+      for (let k = i; k <= j; k++) sum += ars[k];
+      const d = (W / sum - TARGET_H) / TARGET_H;   // 铺满后离理想行高多远
+      return d * d;
+    };
+    const best = new Array(n + 1).fill(Infinity);
+    const from = new Array(n + 1).fill(-1);
+    best[0] = 0;
+    for (let i = 0; i < n; i++) {
+      if (best[i] === Infinity) continue;
+      let sum = 0;
+      for (let j = i; j < n && j - i < MAX_K; j++) {
+        sum += ars[j];
+        const k = j - i + 1;
+        if (k > 2 && sum / k < 0.8) break;         // 竖图一行不超过 2 张
+        const c = best[i] + costOf(i, j);
+        if (c < best[j + 1]) { best[j + 1] = c; from[j + 1] = i; }
+      }
+      const c1 = best[i] + costOf(i, i);           // 也允许单独成行，保证一定有解
+      if (c1 < best[i + 1]) { best[i + 1] = c1; from[i + 1] = i; }
+    }
+    const rows = [];
+    let end = n;
+    while (end > 0) { const s = from[end]; rows.unshift([s, end - 1]); end = s; }
+    // 落单的行并回上一行：一行只要没铺满，flex 会把下一行的图拽上来，和计划错位
+    for (let i = rows.length - 1; i > 0; i--) {
+      if (rows[i][1] === rows[i][0]) { rows[i - 1][1] = rows[i][1]; rows.splice(i, 1); }
+    }
+    return rows;
+  }
+
+  /** 按当前容器宽度重排一个媒体块（尺寸没变就直接返回，不重写样式） */
+  function layout(list) {
+    const slides = Array.prototype.slice.call(list.children);
+    if (slides.length < 2) return;
+    const W = list.clientWidth;
+    if (!W) return;
+    const ars = slides.map(arOf);
+    const sig = Math.round(W) + '|' + ars.map(function (r) { return r.toFixed(3); }).join(',');
+    if (list.getAttribute('data-xtw-sig') === sig) return;
+    list.setAttribute('data-xtw-sig', sig);
+
+    planRows(ars, W).forEach(function (row) {
+      const a = row[0], b = row[1], k = b - a + 1;
+      let sum = 0;
+      for (let i = a; i <= b; i++) sum += ars[i];
+      for (let i = a; i <= b; i++) {
+        const cell = slides[i];
+        if (!cell) continue;
+        const share = ars[i] / sum;                 // 宽度按宽高比分配 → 同一行高度相同
+        const basisPct = share * 100;
+        const gapPx = share * (k - 1) * GAP + GAP_SAFE;
+        cell.style.setProperty('--xtw-ar', String(ars[i]));
+        cell.style.setProperty('flex-basis', 'calc(' + basisPct.toFixed(3) + '% - ' + gapPx.toFixed(2) + 'px)', 'important');
+      }
+    });
+  }
+
+  function layoutAll() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-xtw-grid]'), layout);
   }
 
   function markPhotoChain(slide, photo) {
@@ -133,40 +210,32 @@
     // 时间线顶部那条 tab 也是 data-testid="ScrollSnap-List"，但不在 article 里、没有 tweetPhoto
     if (list.closest('[role="dialog"]')) return;                  // 图片浮层里保留原生横滑
     if (!list.closest('article')) return;
-
-    const photos = Array.prototype.slice.call(list.querySelectorAll('[data-testid="tweetPhoto"]'));
-    const slides = Array.prototype.slice.call(list.children);
-    if (photos.length < 2 || slides.length < 2) return;
+    if (list.querySelectorAll('[data-testid="tweetPhoto"]').length < 2) return;
+    if (list.children.length < 2) return;
 
     const nav = list.closest('nav');
     if (!nav) return;
     const box = nav.parentElement;                                // 带 padding-bottom:% 的媒体框
     if (!box) return;
 
-    const cols = String(colsFor(photos.length));
-    if (list.getAttribute('data-xtw-grid') === cols) {
-      addBulkButton(box);
-      return;
+    if (!list.hasAttribute('data-xtw-grid')) {
+      list.setAttribute('data-xtw-grid', '');
+      box.setAttribute('data-xtw-box', '');
+      nav.setAttribute('data-xtw-nav', '');
+      let up = list.parentElement;
+      let guard = 0;
+      while (up && up !== box && guard++ < 8) {
+        up.setAttribute('data-xtw-up', '');
+        up = up.parentElement;
+      }
+      Array.prototype.forEach.call(list.children, function (slide) {
+        const p = slide.querySelector('[data-testid="tweetPhoto"]');
+        if (p) markPhotoChain(slide, p);
+      });
     }
-
-    list.setAttribute('data-xtw-grid', '');
-    list.style.setProperty('--xtw-cols', cols);
-    box.setAttribute('data-xtw-box', '');
-    nav.setAttribute('data-xtw-nav', '');
-
-    let up = list.parentElement;
-    let guard = 0;
-    while (up && up !== box && guard++ < 8) {
-      up.setAttribute('data-xtw-up', '');
-      up = up.parentElement;
-    }
-
-    slides.forEach(function (slide) {
-      const p = slide.querySelector('[data-testid="tweetPhoto"]');
-      if (p) markPhotoChain(slide, p);
-    });
 
     addBulkButton(box);
+    layout(list);
   }
 
   /* ================= 3. 下载 ================= */
@@ -347,6 +416,14 @@
     for (let i = 0; i < photos.length; i++) {
       try { addSaveButton(photos[i]); } catch (e) { /* ignore */ }
     }
+    // 图片加载完才知道真实宽高比 → 触发一次重排
+    const imgs = document.querySelectorAll('[data-xtw-grid] img');
+    for (let i = 0; i < imgs.length; i++) {
+      const im = imgs[i];
+      if (im.hasAttribute('data-xtw-l')) continue;
+      im.setAttribute('data-xtw-l', '');
+      if (!im.complete) im.addEventListener('load', schedule, { once: true });
+    }
   }
 
   let timer = 0;
@@ -364,7 +441,10 @@
     scan();
     const mo = new MutationObserver(schedule);
     mo.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener('resize', function () { applyWidth(); }, { passive: true });
+    window.addEventListener('resize', function () {
+      applyWidth();
+      layoutAll();                      // 列宽变了，每格的基准宽要重算
+    }, { passive: true });
     return true;
   }
 
@@ -376,5 +456,13 @@
     setTimeout(function () { clearInterval(wait); }, 20000);
   }
 
-  window.__xtw = { scan: scan, state: function () { return { baseColW: baseColW, grid: document.querySelectorAll('[data-xtw-grid]').length }; }, downloadPhoto: downloadPhoto, origUrl: origUrl };
+  window.__xtw = {
+    scan: scan,
+    layoutAll: layoutAll,
+    state: function () {
+      return { baseColW: baseColW, grids: document.querySelectorAll('[data-xtw-grid]').length };
+    },
+    downloadPhoto: downloadPhoto,
+    origUrl: origUrl,
+  };
 })();
