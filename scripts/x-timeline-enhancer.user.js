@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X 时间线增强
 // @namespace    https://github.com/Weidows
-// @version      1.0.0
+// @version      1.0.1
 // @description  时间线加宽 30%；多图推文按九宫格铺开（不再横向滑动切换）；每张图一键下载原图
 // @author       Weidows
 // @homepageURL  https://github.com/Weidows/userscripts
@@ -54,8 +54,8 @@
     '[data-xtw-nav] [data-testid="ScrollSnap-prevButtonWrapper"],' +
       '[data-xtw-nav] [data-testid="ScrollSnap-nextButtonWrapper"]{display:none!important}',
 
-    /* 7) 下载按钮 */
-    '[data-xtw-save]{position:absolute!important;right:6px!important;bottom:6px!important;z-index:6!important;' +
+    /* 7) 下载按钮：一律放右上角 —— 右下角是 X 自己的视频下载键 / 全屏键，压上去会两个都点不动 */
+    '[data-xtw-save]{position:absolute!important;right:6px!important;top:6px!important;z-index:6!important;' +
       'display:flex!important;align-items:center!important;justify-content:center!important;' +
       'width:30px!important;height:30px!important;min-width:0!important;min-height:0!important;padding:0!important;' +
       'border:0!important;border-radius:8px!important;cursor:pointer!important;' +
@@ -65,7 +65,8 @@
     '[data-xtw-save]:hover{background:rgba(29,155,240,.95)!important}',
     '[data-xtw-save][data-busy]{opacity:1!important;background:rgba(29,155,240,.95)!important}',
 
-    '[data-xtw-bulk]{position:absolute!important;top:8px!important;right:8px!important;z-index:6!important;' +
+    /* 「全部」和单张按钮同处右上角，往左让出一个按钮位，别互相盖 */
+    '[data-xtw-bulk]{position:absolute!important;top:6px!important;right:44px!important;z-index:6!important;' +
       'display:flex!important;align-items:center!important;gap:4px!important;padding:5px 10px!important;' +
       'border:0!important;border-radius:999px!important;cursor:pointer!important;' +
       'background:rgba(0,0,0,.62)!important;color:#fff!important;font-size:12px!important;font-weight:600!important;' +
@@ -313,7 +314,8 @@
     if (photo.querySelector('[data-xtw-save]')) return;
     const img = photo.querySelector('img');
     if (!origUrl(img)) return;
-    const b = makeButton('⬇', '下载这张原图', 'data-xtw-save', async function (btn) {
+    const isVideo = !!photo.querySelector('video');   // 视频推文的 tweetPhoto 里装的是 <video>，这里只能存封面
+    const b = makeButton('⬇', isVideo ? '下载视频封面' : '下载这张原图', 'data-xtw-save', async function (btn) {
       btn.setAttribute('data-busy', '');
       toast('下载中…');
       const r = await downloadPhoto(photo);
