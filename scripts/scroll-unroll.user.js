@@ -2,8 +2,8 @@
 // @name         卷轴滚动
 // @name:zh-CN   卷轴滚动
 // @namespace    https://github.com/Weidows/userscripts
-// @version      1.5.1
-// @description  让网页像卷轴一样平滑展开：接管滚轮 / 键盘 / 锚点，用临界阻尼动画匀速「展卷」；右侧 VSCode 风格缩略图（可点击拖动跳转、双击右键暂隐 20s），出纸阴影 / 卷芯进度可分别开关；看视频时空格自动让给播放器（暂停 / 播放），所有子功能都能在脚本管理器配置面板里调。
+// @version      1.6.0
+// @description  让网页像卷轴一样平滑展开：接管滚轮 / 键盘 / 锚点，用临界阻尼动画匀速「展卷」；右侧 VSCode 风格缩略图（可点击拖动跳转、右键暂隐 20s），出纸阴影 / 卷芯进度可分别开关；看视频时空格自动让给播放器（暂停 / 播放），所有子功能都能在脚本管理器配置面板里调。
 // @author       Weidows
 // @license      MIT
 // @homepageURL  https://github.com/Weidows/userscripts
@@ -86,14 +86,14 @@ decor:
     default: 0.32
     min: 0.1
     max: 1
-  minimapDoubleClick:
-    title: 双击右键暂时隐藏缩略图
-    description: 在缩略图上连按两下鼠标右键即可收起，到时自动回来；该区域内右键不弹系统菜单
+  minimapRightClick:
+    title: 右键暂时隐藏缩略图
+    description: 在缩略图上按一下鼠标右键即可收起，到时自动回来；该区域内右键不弹系统菜单
     type: checkbox
     default: true
   minimapHideSeconds:
     title: 缩略图隐藏时长
-    description: 双击右键收起后多久自动恢复（秒）
+    description: 右键收起后多久自动恢复（秒）
     type: number
     default: 20
     min: 5
@@ -113,7 +113,7 @@ site:
   if (window.__scrollUnrollLoaded) return;
   window.__scrollUnrollLoaded = true;
 
-  const VERSION = '1.5.1';
+  const VERSION = '1.6.0';
   const HOST_ID = 'scroll-unroll-layer';
   const PANEL_ID = 'scroll-unroll-panel';
   const PFX = 'su:'; // localStorage 镜像前缀（GM 存储不可用时兜底）
@@ -137,7 +137,7 @@ site:
     ['decor.minimapInteractive', 'ui.minimapInteractive', true, 'bool'],
     ['decor.minimapWidth', 'ui.minimapWidth', 88, 'num'],
     ['decor.minimapOpacity', 'ui.minimapOpacity', 0.32, 'num'],
-    ['decor.minimapDoubleClick', 'ui.minimapDoubleClick', true, 'bool'],
+    ['decor.minimapRightClick', 'ui.minimapRightClick', true, 'bool'],
     ['decor.minimapHideSeconds', 'ui.minimapHideSeconds', 20, 'num'],
     ['site.blacklist', 'siteOff', [], 'lines'],
     ['internal.seen', 'seen', false, 'bool'], // 不进 @UserConfig：不在扩展面板露出
@@ -1023,12 +1023,12 @@ site:
   // ==========================================================================
   const mm = {
     scale: 1, total: 1, painted: 0, dragging: false, timer: 0, lastRender: 0, ctx: null,
-    hiddenUntil: 0, restoreTimer: 0, // 双击右键临时隐藏用
+    hiddenUntil: 0, restoreTimer: 0, // 右键临时隐藏用
   };
   const MM_SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|META|LINK|TITLE|OPTION)$/;
   const MM_BOX = /^(IMG|VIDEO|CANVAS|IFRAME|HR)$/;
 
-  // 双击右键临时隐藏：缩略图挡住右侧内容时，连按两下右键收起，到时自动回来。
+  // 右键临时隐藏：缩略图挡住右侧内容时，按一下右键收起，到时自动回来。
   // 状态走时间戳而不是只靠 setTimeout —— 后台标签页的定时器会被节流，时间戳不会骗人。
   function mmSuspended() {
     return performance.now() < mm.hiddenUntil;
@@ -1056,13 +1056,11 @@ site:
     );
   }
 
-  // ---- 双击右键：缩略图范围内连按两下右键 → 暂隐。
-  // Windows 上 contextmenu 是右键「松开」时才弹的，不抑制它的话第一次右键就弹出系统菜单，
-  // 第二次点击落在菜单上 —— 双击根本不可能成立。所以这个范围内（我们自己的 UI）右键一律不
-  // 走系统菜单，换取可靠的双击识别；手势关掉 / 缩略图隐藏时恢复原样。
-  const mmPress = { t: 0, x: 0, y: 0, armed: false };
-  const MM_DBL_MS = 400;
-  const MM_DBL_SLOP = 10;
+  // ---- 右键：缩略图范围内按一下右键 → 暂隐。
+  // Windows 上 contextmenu 是右键「松开」时才弹的，所以在 pointerdown 就收起缩略图，
+  // 并记住这次右键落在缩略图上，随后的 contextmenu 里拦掉系统菜单；
+  // 手势关掉 / 缩略图隐藏时恢复原样。
+  let mmSwallowCtx = false;
 
   function inMinimap(x, y) {
     if (!dom.mm || dom.mm.style.display === 'none') return false;
@@ -1071,31 +1069,23 @@ site:
   }
 
   function onMmPress(e) {
-    if (e.button !== 2 || !cfg.ui.minimapDoubleClick) return;
-    if (mmSuspended() || !mmUsable() || !inMinimap(e.clientX, e.clientY)) return;
-    const now = performance.now();
-    const dbl =
-      mmPress.armed &&
-      now - mmPress.t <= MM_DBL_MS &&
-      Math.abs(e.clientX - mmPress.x) <= MM_DBL_SLOP &&
-      Math.abs(e.clientY - mmPress.y) <= MM_DBL_SLOP;
-    if (dbl) {
-      mmPress.armed = false;
-      mmHideTemporarily(cfg.ui.minimapHideSeconds);
-      flash(
-        '缩略图已收起 ' + clamp(Number(cfg.ui.minimapHideSeconds) || 20, 5, 600) + 's（到时自动回来）'
-      );
+    if (e.button !== 2) return;
+    if (!cfg.ui.minimapRightClick || !mmUsable() || !inMinimap(e.clientX, e.clientY)) {
+      mmSwallowCtx = false;
       return;
     }
-    mmPress.armed = true;
-    mmPress.t = now;
-    mmPress.x = e.clientX;
-    mmPress.y = e.clientY;
+    mmSwallowCtx = true;
+    mmHideTemporarily(cfg.ui.minimapHideSeconds);
+    flash(
+      '缩略图已收起 ' + clamp(Number(cfg.ui.minimapHideSeconds) || 20, 5, 600) + 's（到时自动回来）'
+    );
   }
 
   function onMmContext(e) {
-    if (!cfg.ui.minimapDoubleClick) return;
-    if (mmSuspended() || !mmUsable() || !inMinimap(e.clientX, e.clientY)) return;
+    const swallow = mmSwallowCtx;
+    mmSwallowCtx = false;
+    if (!cfg.ui.minimapRightClick) return;
+    if (!swallow && (mmSuspended() || !mmUsable() || !inMinimap(e.clientX, e.clientY))) return;
     // 自己的 UI 区域，右键菜单一律不走系统；把手势关掉就能恢复
     e.preventDefault();
     e.stopPropagation();
@@ -1493,7 +1483,7 @@ site:
         { path: 'ui.minimapInteractive', label: '可点击 / 拖动跳转', hint: '关掉则纯展示、不遮挡右侧点选', type: 'bool' },
         { path: 'ui.minimapWidth', label: '宽度', hint: '', type: 'range', min: 48, max: 200, step: 4, unit: 'px' },
         { path: 'ui.minimapOpacity', label: '静息不透明度', hint: '鼠标移上去变 1', type: 'range', min: 0.1, max: 1, step: 0.02 },
-        { path: 'ui.minimapDoubleClick', label: '双击右键暂时隐藏', hint: '在缩略图上连按两下右键（该区域不弹系统菜单）', type: 'bool' },
+        { path: 'ui.minimapRightClick', label: '右键暂时隐藏', hint: '在缩略图上按一下右键（该区域不弹系统菜单）', type: 'bool' },
         { path: 'ui.minimapHideSeconds', label: '隐藏时长', hint: '到时自动恢复', type: 'range', min: 5, max: 120, step: 5, unit: 's' },
       ],
     },
@@ -1843,10 +1833,10 @@ site:
       syncPanel();
       flash('缩略图交互：' + (cfg.ui.minimapInteractive ? '开' : '关'));
     });
-    m('缩略图 · 双击右键暂隐：开 / 关', () => {
-      setVal('ui.minimapDoubleClick', !cfg.ui.minimapDoubleClick);
+    m('缩略图 · 右键暂隐：开 / 关', () => {
+      setVal('ui.minimapRightClick', !cfg.ui.minimapRightClick);
       syncPanel();
-      flash('双击右键暂隐：' + (cfg.ui.minimapDoubleClick ? '开' : '关'));
+      flash('右键暂隐：' + (cfg.ui.minimapRightClick ? '开' : '关'));
     });
     m('装饰 · 出纸阴影：开 / 关', () => {
       setVal('ui.shadows', !cfg.ui.shadows);
@@ -1924,7 +1914,7 @@ site:
   window.addEventListener('scroll', onScroll, { passive: true, capture: true });
   window.addEventListener('keydown', onHotkey, { passive: false, capture: true });
   window.addEventListener('keydown', onPanelKey, { passive: false, capture: true });
-  // 双击右键暂隐缩略图。capture 是为了先于缩略图自己的 pointerdown 拿到事件，
+  // 右键暂隐缩略图。capture 是为了先于缩略图自己的 pointerdown 拿到事件，
   // 并且缩略图关掉交互（pointer-events:none）时也能收到 —— 那时点不中它，但手势仍该可用。
   window.addEventListener('pointerdown', onMmPress, { passive: true, capture: true });
   window.addEventListener('contextmenu', onMmContext, { passive: false, capture: true });
@@ -2015,7 +2005,7 @@ site:
       suspended: mmSuspended(),
       hiddenLeftMs: Math.max(0, Math.round(mm.hiddenUntil - performance.now())),
     }),
-    // 双击右键效果的手动入口（测试页 / 控制台用）
+    // 右键暂隐效果的手动入口（测试页 / 控制台用）
     hideMinimap: (sec) => mmHideTemporarily(sec),
   };
 })();
