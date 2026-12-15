@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         X 时间线增强
-// @namespace    https://github.com/Weidows
-// @version      1.1.0
+// @name:zh-CN   X 时间线增强
+// @namespace    https://github.com/Weidows/userscripts
+// @version      1.1.1
 // @description  时间线加宽 30%；多图推文按每张图自己的比例铺开（不再横滑、不再裁成正方形）；每张图一键下载原图
 // @author       Weidows
+// @license      MIT
 // @homepageURL  https://github.com/Weidows/userscripts
 // @supportURL   https://github.com/Weidows/userscripts/issues
+// @icon         https://abs.twimg.com/favicons/twitter.3.ico
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-idle

@@ -31,6 +31,7 @@ const RAW_BASE = 'https://raw.githubusercontent.com/Weidows/userscripts/master/'
 const GF_IDS = {
   'bgm-anime-source-helper': 599220,
   'scroll-unroll': 601009,
+  'x-timeline-enhancer': 610966,
 };
 
 const readme = readFileSync(README, 'utf8').replace(/\r\n/g, '\n');
